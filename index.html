@@ -989,7 +989,7 @@ function helpPanes(){
   const online='<h3>和朋友联机</h3><p>右上角“联机对战”可以开一张和朋友一起打的牌桌，最多 6 个座位，真人和机器人的数量由你定。</p><ol><li>选好真人人数（含你自己）、机器人人数、每个人的名字、每步限时，然后创建牌桌。</li>'+
     '<li>每个朋友的座位会生成一条专属邀请链接，点“复制”发给对应的朋友。链接里带着这个座位的密钥，所以不要发错人，也不要发到群里。</li>'+
     '<li><b>在你自己的网站上（比如 GitHub Pages）打开时：</b>朋友点链接就能直接加入，不需要任何账号，他们的浏览器会直接连到你的浏览器。<b>在 claude.ai 上打开时：</b>你要先用页面的“分享”按钮把它分享给朋友（按邮箱邀请），朋友需要登录 Claude 账号。</li><li>人到齐后点“开始游戏”。没到的人那一手暂离，连上以后从下一手开始参加。</li></ol>'+
-    '<h3>联机时要知道的</h3><ul><li><b>直连失败时：</b>少数公司或学校网络会拦截浏览器之间的直连，这时可以换手机热点或家里的网络试试。</li><li><b>你的浏览器就是牌桌：</b>发牌、机器人、计时都在你这个页面里运行。牌局进行时请保持这个页面打开，最好留在前台；关掉或刷新的话牌局会暂停，重新打开后可以在“联机对战”里恢复，链接不变。</li>'+
+    '<h3>联机时要知道的</h3><ul><li><b>朋友一直“连不通”时：</b>说明两边网络之间打不通直连（手机流量和公司网络常见）。先让朋友换个网络（比如家里 Wi-Fi）试试；还不行就给自己配一个免费的中转服务器：在 metered.ca 的 Open Relay 或 expressturn.com 免费注册，复制它给的 TURN 地址、用户名和密码，填进“联机对战”创建页面的“中转服务器”里，再重新创建牌桌。只有房主需要填，打一局牌只用很少的流量，免费额度足够。</li><li><b>你的浏览器就是牌桌：</b>发牌、机器人、计时都在你这个页面里运行。牌局进行时请保持这个页面打开，最好留在前台；关掉或刷新的话牌局会暂停，重新打开后可以在“联机对战”里恢复，链接不变。</li>'+
     '<li><b>每步限时：</b>到时间没操作就自动过牌，需要跟注时自动弃牌。掉线的人轮到他时 20 秒后自动处理。</li><li><b>底牌保密：</b>每个人的底牌用自己链接里的密钥加密，别人看不到。但一手结束后为了复盘，所有人（包括中途弃牌的人）的底牌都会公开。</li>'+
     '<li>朋友那边只能打牌、看提示和复盘；下桌、重新开始、鱿鱼游戏等开关只有你能改。输光的真人会自动重新买入。</li></ul>';
   return [['牌型大小',ranks,1],['怎么玩',flow],['操作与下注',act],['位置与术语',terms],['对手图鉴',bots],['复盘与提示',rp],['联机',online]];
@@ -1041,7 +1041,17 @@ const PEER_LIB=['peerjs.min.js','https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.
 const hostPeerId=gid=>'txholdem-'+gid;
 function loadScript(src){ return new Promise((ok,no)=>{ const el=document.createElement('script'); el.src=src; el.onload=ok; el.onerror=no; document.head.appendChild(el); }); }
 async function loadPeerLib(){ if(globalThis.Peer) return true; for(const u of PEER_LIB){ try{ await loadScript(u); if(globalThis.Peer) return true; }catch(_){} } return false; }
-function peerOpts(){ const o={debug:0}; try{ const c=JSON.parse(localStorage.getItem('poker-peer-server')||'null'); if(c) Object.assign(o,c); }catch(_){} return o; }
+function loadTurn(){ try{ const t=JSON.parse(localStorage.getItem('poker-turn')||'null'); return t&&t.urls?t:null; }catch(_){ return null; } }
+function iceServers(){
+  const L=[{urls:['stun:stun.cloudflare.com:3478','stun:stun.l.google.com:19302']},
+    {urls:['stun:stun.miwifi.com:3478','stun:stun.chat.bilibili.com:3478']},              // 国内网络能连上的 STUN
+    {urls:['turn:eu-0.turn.peerjs.com:3478','turn:us-0.turn.peerjs.com:3478'],username:'peerjs',credential:'peerjsp'}];
+  const t=loadTurn(); if(t) L.push({urls:t.urls.split(/[\s,]+/).filter(Boolean),username:t.username,credential:t.credential});
+  return L;
+}
+function peerOpts(){ const o={debug:0,config:{iceServers:iceServers()}}; try{ const c=JSON.parse(localStorage.getItem('poker-peer-server')||'null'); if(c) Object.assign(o,c); }catch(_){} return o; }
+function watchIce(c,onFail){ const go=()=>{ const pc=c.peerConnection; if(!pc){ setTimeout(go,200); return; }
+  pc.addEventListener('iceconnectionstatechange',()=>{ if(pc.iceConnectionState==='failed') onFail(); }); }; go(); }
 function openPeer(id){
   return new Promise((ok,no)=>{ let tries=0;
     const go=()=>{ const pr=id?new Peer(id,peerOpts()):new Peer(peerOpts());
@@ -1057,7 +1067,8 @@ async function peerNet(o){
     const peer=await openPeer(hostPeerId(o.host)), conns=new Map(), pres=new Map(), seen=new Map(); let last=null, pcb=null;
     const emit=()=>pcb&&pcb([...pres].map(([k,v])=>({peer:k,presence:v,isMe:false})));
     const drop=id=>{ const c=conns.get(id); conns.delete(id); seen.delete(id); try{ c&&c.close(); }catch(_){} if(pres.delete(id)) emit(); };
-    peer.on('connection',c=>{ const id=c.connectionId;
+    let wcb=null;
+    peer.on('connection',c=>{ const id=c.connectionId; watchIce(c,()=>wcb&&wcb());
       c.on('open',()=>{ conns.set(id,c); seen.set(id,Date.now()); if(last) try{ c.send({t:'s',d:last}); }catch(_){} });
       c.on('data',m=>{ seen.set(id,Date.now());
         if(m&&m.t==='p'&&m.p&&typeof m.p==='object'){ const old=pres.get(id); if(!old||JSON.stringify(old)!==JSON.stringify(m.p)){ pres.set(id,m.p); emit(); } } });
@@ -1068,25 +1079,27 @@ async function peerNet(o){
     peer.on('error',()=>{});
     return {kind:'peer',linkBase,
       write:async d=>{ last=d; try{ localStorage.setItem('poker-live',JSON.stringify(d)); }catch(_){} conns.forEach(c=>{ try{ c.send({t:'s',d}); }catch(_){} }); },
-      read:async()=>last, subscribe:()=>{}, presence:async()=>{}, onPeers:cb=>{pcb=cb;}, close:()=>peer.destroy()};
+      read:async()=>last, subscribe:()=>{}, presence:async()=>{}, onPeers:cb=>{pcb=cb;}, onWarn:cb=>{wcb=cb;}, close:()=>peer.destroy()};
   }
-  const peer=await openPeer(null); let conn=null, scb=null, pcb=null, ecb=null, my={}, on=false, timer=0, heard=0;
+  const peer=await openPeer(null); let conn=null, scb=null, pcb=null, ecb=null, stc=null, my={}, on=false, timer=0, heard=0;
+  const status=x=>stc&&stc(x);
   const list=()=>on?[{peer:'host',presence:{hst:o.join},isMe:false}]:[];
   const lost=()=>{ if(on){ on=false; pcb&&pcb(list()); } clearTimeout(timer); timer=setTimeout(connect,3000); };
   function connect(){ if(peer.destroyed) return; if(peer.disconnected) peer.reconnect();
     try{ conn&&conn.close(); }catch(_){}
-    const c=conn=peer.connect(hostPeerId(o.join),{reliable:true});
-    c.on('open',()=>{ if(c!==conn) return; on=true; heard=Date.now(); pcb&&pcb(list()); c.send({t:'p',p:my}); });
+    const c=conn=peer.connect(hostPeerId(o.join),{reliable:true}); if(!on) status('connecting');
+    watchIce(c,()=>{ if(c===conn){ status('ice-failed'); lost(); } });
+    c.on('open',()=>{ if(c!==conn) return; on=true; heard=Date.now(); status('ok'); pcb&&pcb(list()); c.send({t:'p',p:my}); });
     c.on('data',m=>{ if(c!==conn) return; heard=Date.now(); if(m&&m.t==='s') scb&&scb(m.d); });
     c.on('close',()=>{ if(c===conn) lost(); }); c.on('error',()=>{ if(c===conn) lost(); });
     setTimeout(()=>{ if(c===conn&&!c.open) lost(); },10000); }
-  peer.on('error',e=>{ if(e.type==='peer-unavailable'){ ecb&&ecb(); lost(); } });
+  peer.on('error',e=>{ if(e.type==='peer-unavailable'){ status('no-host'); ecb&&ecb(); lost(); } });
   setInterval(()=>{ if(!on||!conn) return; if(Date.now()-heard>10000){ lost(); return; } try{ conn.send({t:'p',p:my}); }catch(_){} },3000);
   peer.on('disconnected',()=>setTimeout(()=>{ if(!peer.destroyed&&peer.disconnected) peer.reconnect(); },2000));
   connect();
   return {kind:'peer',linkBase,
     subscribe:(cb,err)=>{scb=cb; ecb=err&&(()=>err({message:'host-offline'}));}, presence:async p=>{ my=Object.assign({},my,p); if(conn&&conn.open) try{ conn.send({t:'p',p:my}); }catch(_){} },
-    onPeers:cb=>{pcb=cb; setTimeout(()=>cb(list()),0);}, write:async()=>{}, read:async()=>null, close:()=>peer.destroy()};
+    onPeers:cb=>{pcb=cb; setTimeout(()=>cb(list()),0);}, onStatus:cb=>{stc=cb;}, write:async()=>{}, read:async()=>null, close:()=>peer.destroy()};
 }
 
 /* ---------- 房主 ---------- */
@@ -1123,6 +1136,7 @@ async function startOnline(cfg,restore){
   saveOnline(false);
   net.presence({hst:cfg.gid});
   net.onPeers(onPeersHost);
+  if(net.onWarn) net.onWarn(()=>{ if(!ONLINE) return; ONLINE.warn='有朋友找到了牌桌，但网络之间连不通。'+(loadTurn()?'':'建议在“联机对战”里设置一个免费中转服务器（见帮助）。'); renderNetMeta(); if($('onlineModal').classList.contains('on')) renderOnline(); });
   render();
 }
 async function onPeersHost(peers){
@@ -1195,7 +1209,8 @@ function renderOnline(){
         '<span class="ol-link"><input readonly id="lnk'+st.idx+'" value="'+esc(inviteLink(st))+'" aria-label="'+esc(st.name)+' 的邀请链接"></span><button class="tool" data-copy="'+st.idx+'">复制</button></div>';
     });
     h+='<p class="note">每步限时：'+(c.turn?c.turn+' 秒':'不限')+'　·　一手结束后：'+(c.auto?c.auto+' 秒后自动开始下一手':'等你点“下一手”')+(ONLINE.net.kind==='peer'?'　·　朋友直接连到你的浏览器，请保持这个页面开着':'')+'</p>'+
-      (ONLINE.err?'<p class="ol-err">'+esc(ONLINE.err)+'</p>':'')+
+      (ONLINE.err?'<p class="ol-err">'+esc(ONLINE.err)+'</p>':'')+(ONLINE.warn?'<p class="ol-err">'+esc(ONLINE.warn)+'</p>':'')+
+      (ONLINE.net.kind==='peer'?'<p class="note">中转服务器：'+(loadTurn()?'已设置':'未设置')+'。要设置或修改，先“结束联机”，在创建牌桌的页面里填写，然后重新创建（会生成新链接）。</p>':'')+
       '<div class="rp-ctl" style="margin-top:12px">'+(G.pending==='lobby'&&!ONLINE.started?'<button class="tool primary" id="olStart">开始游戏</button>':'')+'<button class="tool" id="olEnd">结束联机，回到单机</button></div>';
     el.innerHTML=h;
     el.querySelectorAll('[data-copy]').forEach(b=>b.onclick=()=>{const inp=$('lnk'+b.dataset.copy); inp.select();
@@ -1212,7 +1227,9 @@ function renderOnline(){
     '<label for="olB">机器人</label><select id="olB"></select>'+
     '<label>名字</label><div class="ol-names" id="olNames"></div>'+
     '<label for="olT">每步限时</label><select id="olT">'+opt([[0,'不限'],[30,'30 秒'],[45,'45 秒'],[60,'60 秒'],[90,'90 秒']],45)+'</select>'+
-    '<label for="olA">一手结束后</label><select id="olA">'+opt([[0,'等房主点下一手'],[8,'8 秒后自动开始'],[15,'15 秒后自动开始']],8)+'</select></div>'+
+    '<label for="olA">一手结束后</label><select id="olA">'+opt([[0,'等房主点下一手'],[8,'8 秒后自动开始'],[15,'15 秒后自动开始']],8)+'</select>'+
+    (isCloud()?'':'<label for="olTu">中转服务器（可选）</label><div class="ol-names"><input id="olTu" style="width:230px" placeholder="turn:地址:端口（多个用空格分开）" aria-label="中转服务器地址"><input id="olTn" placeholder="用户名" aria-label="中转服务器用户名"><input id="olTp" placeholder="密码" aria-label="中转服务器密码"></div>')+'</div>'+
+    (isCloud()?'':'<p class="note">朋友一直显示“连不通”时才需要填。免费申请方法见“帮助 → 联机”。只有你这个房主需要填，朋友那边不用。</p>')+
     '<div class="rp-ctl" style="margin-top:14px"><button class="tool primary" id="olCreate">创建牌桌并生成邀请链接</button>'+(saved?'<button class="tool" id="olResume">恢复上次的联机牌桌（链接不变）</button>':'')+'</div>'+
     (isCloud()?'<ol class="ol-steps"><li>创建后，为每个朋友的座位复制一条专属链接发给他。</li><li>在 claude.ai 上用这个页面的“分享”按钮，把页面分享给这些朋友（按邮箱邀请，他们需要 Claude 账号）。</li><li>朋友打开链接就会自动入座，人到齐后点“开始游戏”。</li></ol>'
       :'<ol class="ol-steps"><li>创建后，为每个朋友的座位复制一条专属链接发给他。</li><li>朋友点开链接就自动入座，不需要账号。</li><li>人到齐后点“开始游戏”。</li></ol>')+
@@ -1222,8 +1239,10 @@ function renderOnline(){
     const old=[...$('olNames').querySelectorAll('input')].map(x=>x.value);
     $('olNames').innerHTML=Array.from({length:nh},(_,k)=>'<input id="olN'+k+'" maxlength="12" aria-label="第 '+(k+1)+' 位真人的名字" placeholder="'+(k===0?'你的名字':'玩家'+(k+1))+'" value="'+esc(old[k]||'')+'">').join(''); };
   $('olH').onchange=fill; fill();
+  const tu=loadTurn(); if(tu&&$('olTu')){ $('olTu').value=tu.urls; $('olTn').value=tu.username||''; $('olTp').value=tu.credential||''; }
   $('olCreate').onclick=async()=>{
-    const nh=+$('olH').value, nb=+$('olB').value; $('olErr').textContent=''; $('olCreate').disabled=true; $('olCreate').textContent='正在连接…';
+    const nh=+$('olH').value, nb=+$('olB').value; $('olErr').textContent='';
+    if($('olTu')){ const u=$('olTu').value.trim(); try{ if(u) localStorage.setItem('poker-turn',JSON.stringify({urls:u,username:$('olTn').value.trim(),credential:$('olTp').value})); else localStorage.removeItem('poker-turn'); }catch(_){} } $('olCreate').disabled=true; $('olCreate').textContent='正在连接…';
     try{ await startOnline(makeCfg(nh,nb,[...$('olNames').querySelectorAll('input')].map(x=>x.value),+$('olT').value,+$('olA').value)); renderOnline(); }
     catch(e){ $('olErr').textContent=e.message||String(e); $('olCreate').disabled=false; $('olCreate').textContent='创建牌桌并生成邀请链接'; }
   };
@@ -1238,7 +1257,11 @@ function renderOnline(){
 function syncOptButtons(){ $('btnBust').textContent='对手输光后：'+(OPT.rebuy?'复活':'下桌'); $('btnSquid').textContent='鱿鱼游戏：'+(OPT.squid?'开':'关'); }
 function renderNetMeta(){
   const el=$('netMeta'); if(!el) return;
-  if(ONLINE){ const r=P.filter(p=>p.remote), c=r.filter(p=>p.conn).length; el.innerHTML='联机 · 朋友在线 <b>'+c+' / '+r.length+'</b>'+(ONLINE.err?' · <span class="no">'+esc(ONLINE.err)+'</span>':''); }
+  if(ONLINE){ const r=P.filter(p=>p.remote), c=r.filter(p=>p.conn).length; el.innerHTML='联机 · 朋友在线 <b>'+c+' / '+r.length+'</b>'+(ONLINE.warn&&c<r.length?' · <span class="no">'+esc(ONLINE.warn)+'</span>':'')+(ONLINE.err?' · <span class="no">'+esc(ONLINE.err)+'</span>':''); }
+  else if(CLIENT&&!CLIENT.gid&&!CLIENT.err&&CLIENT.stage&&CLIENT.stage!=='ok'){
+    el.innerHTML='联机 · '+({connecting:'找到联机服务器，正在连接房主…',
+      'no-host':'<span class="no">找不到房主的牌桌：请确认房主的牌桌页面开着，并且这是房主最新发的链接。正在重试…</span>',
+      'ice-failed':'<span class="no">找到了房主，但你们两边的网络之间连不通。正在重试…可以换个网络（比如手机热点）试试，或者请房主在“联机对战”里设置中转服务器。</span>'})[CLIENT.stage]; }
   else if(CLIENT){ el.innerHTML='联机 · '+(CLIENT.err?'<span class="no">'+esc(CLIENT.err)+'</span>':!CLIENT.gid?'连接中…':CLIENT.hostOn===false?'<span class="no">房主离线，等待房主回来</span>':'<span class="ok">已连接</span>'); }
   else el.textContent='';
 }
@@ -1262,10 +1285,11 @@ async function clientInit(j){
   CLIENT.net=net; CLIENT.hello=await sig(j.tok,j.gid+'|hello|'+j.seat);
   net.presence({g:j.gid,s:j.seat,h:CLIENT.hello});
   net.onPeers(ps=>{ const on=ps.some(p=>p.presence&&p.presence.hst===CLIENT.want); if(on&&CLIENT.err&&!CLIENT.gid) CLIENT.err=''; if(on!==CLIENT.hostOn){ CLIENT.hostOn=on; renderNetMeta(); } });
-  const wait=setTimeout(()=>{ if(!CLIENT.gid){ CLIENT.err=net.kind==='peer'?'还没连上房主，正在重试。请确认房主的牌桌页面开着。':'还没有收到牌桌数据。房主可能还没创建牌桌，或者这个页面还没分享给你。'; renderNetMeta(); } },15000);
+  if(net.onStatus) net.onStatus(x=>{ CLIENT.stage=x; if(x==='ok'&&!CLIENT.gid) CLIENT.err=''; renderNetMeta(); });
+  const wait=setTimeout(()=>{ if(!CLIENT.gid&&!CLIENT.stage){ CLIENT.err=net.kind==='peer'?'还没连上房主，正在重试。请确认房主的牌桌页面开着。':'还没有收到牌桌数据。房主可能还没创建牌桌，或者这个页面还没分享给你。'; renderNetMeta(); } },15000);
   net.subscribe(d=>{ clearTimeout(wait); if(!d||d.gid!==CLIENT.want){ CLIENT.err='这个邀请链接已经失效，请向房主要一条新的。'; renderNetMeta(); return; }
     CLIENT.err=''; let st; try{ st=JSON.parse(d.s); }catch(_){ return; } applyPublic(st); },
-    e=>{ if(net.kind==='peer'){ if(!CLIENT.gid){ CLIENT.err='找不到房主的牌桌：房主可能还没打开，或者链接已经失效。正在重试…'; renderNetMeta(); } return; } CLIENT.err='读取牌桌失败：'+(e&&e.message||e); renderNetMeta(); });
+    e=>{ if(net.kind==='peer') return; CLIENT.err='读取牌桌失败：'+(e&&e.message||e); renderNetMeta(); });
 }
 async function applyPublic(st){
   const ME=CLIENT.seat, R=i=>(i==null||i<0)?i:(i-ME+N)%N, rot=a=>a?a.map((_,k)=>a[(k+ME)%N]):a;
