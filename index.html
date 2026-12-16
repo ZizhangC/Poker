@@ -991,7 +991,7 @@ function helpPanes(){
     '<li><b>在你自己的网站上（比如 GitHub Pages）打开时：</b>朋友点链接就能直接加入，不需要任何账号，他们的浏览器会直接连到你的浏览器。<b>在 claude.ai 上打开时：</b>你要先用页面的“分享”按钮把它分享给朋友（按邮箱邀请），朋友需要登录 Claude 账号。</li><li>人到齐后点“开始游戏”。没到的人那一手暂离，连上以后从下一手开始参加。</li></ol>'+
     '<h3>联机时要知道的</h3><ul><li><b>朋友一直“连不通”时：</b>说明两边网络之间打不通直连（手机流量和公司网络常见）。先让朋友换个网络（比如家里 Wi-Fi）试试；还不行就给自己配一个免费的中转服务器：在 metered.ca 的 Open Relay 或 expressturn.com 免费注册，复制它给的 TURN 地址、用户名和密码，填进“联机对战”创建页面的“中转服务器”里，再重新创建牌桌、重新发链接。只有房主需要填，中转服务器会跟着邀请链接自动给朋友；打一局牌只用很少的流量，免费额度足够。注意：邀请链接里带着中转服务器的密码，只发给你的朋友。</li><li><b>你的浏览器就是牌桌：</b>发牌、机器人、计时都在你这个页面里运行。牌局进行时请保持这个页面打开，最好留在前台；关掉或刷新的话牌局会暂停，重新打开后可以在“联机对战”里恢复，链接不变。</li>'+
     '<li><b>每步限时：</b>到时间没操作就自动过牌，需要跟注时自动弃牌。掉线的人轮到他时 20 秒后自动处理。</li><li><b>底牌保密：</b>每个人的底牌用自己链接里的密钥加密，别人看不到。但一手结束后为了复盘，所有人（包括中途弃牌的人）的底牌都会公开。</li>'+
-    '<li>朋友那边只能打牌、看提示和复盘；下桌、重新开始、鱿鱼游戏等开关只有你能改。输光的真人会自动重新买入。</li></ul>';
+    '<li><b>用手机玩的朋友：</b>打牌时请让游戏页面一直开在前台。切到别的 App 或锁屏，手机会暂停页面，超过二十多秒就会掉线；切回来会自动重连，掉线的那手会算作暂离。</li><li>朋友那边只能打牌、看提示和复盘；下桌、重新开始、鱿鱼游戏等开关只有你能改。输光的真人会自动重新买入。</li></ul>';
   return [['牌型大小',ranks,1],['怎么玩',flow],['操作与下注',act],['位置与术语',terms],['对手图鉴',bots],['复盘与提示',rp],['联机',online]];
 }
 function renderHelp(){
@@ -1049,9 +1049,16 @@ function iceServers(){
   const L=[{urls:['stun:stun.cloudflare.com:3478','stun:stun.l.google.com:19302']},
     {urls:['stun:stun.miwifi.com:3478','stun:stun.chat.bilibili.com:3478']},              // 国内网络能连上的 STUN
     {urls:['turn:eu-0.turn.peerjs.com:3478','turn:us-0.turn.peerjs.com:3478'],username:'peerjs',credential:'peerjsp'}];
-  const t=loadTurn(); if(t) L.push({urls:t.urls.split(/[\s,]+/).filter(Boolean),username:t.username,credential:t.credential});
+  const t=loadTurn(); if(t){ const urls=relayUrls(t.urls); if(urls.length){ const e={urls,username:t.username,credential:t.credential}; if(iceOk(e)) L.push(e); } }
   return L;
 }
+// 用户粘贴的地址常常缺 turn: 前缀；补全，并同时尝试 UDP 和 TCP
+function relayUrls(raw){ const out=[];
+  String(raw||'').split(/[\s,;]+/).filter(Boolean).forEach(u=>{ u=u.replace(/^https?:\/\//,'');
+    if(!/^(stuns?|turns?):/i.test(u)) u='turn:'+u;
+    if(/^turn:/i.test(u)&&!/[?&]transport=/i.test(u)){ out.push(u+'?transport=udp',u+'?transport=tcp'); } else out.push(u); });
+  return [...new Set(out)]; }
+function iceOk(e){ if(typeof RTCPeerConnection==='undefined') return true; try{ new RTCPeerConnection({iceServers:[e]}).close(); return true; }catch(_){ return false; } }
 function peerOpts(){ const o={debug:0,config:{iceServers:iceServers()}}; try{ const c=JSON.parse(localStorage.getItem('poker-peer-server')||'null'); if(c) Object.assign(o,c); }catch(_){} return o; }
 function watchIce(c,onFail){ const go=()=>{ const pc=c.peerConnection; if(!pc){ setTimeout(go,200); return; }
   pc.addEventListener('iceconnectionstatechange',()=>{ if(pc.iceConnectionState==='failed') onFail(); }); }; go(); }
@@ -1067,7 +1074,7 @@ async function peerNet(o){
   if(!await loadPeerLib()) throw new Error('联机组件加载失败，请检查网络后刷新。');
   const linkBase=location.href.split('#')[0];
   if(o.host){
-    const peer=await openPeer(hostPeerId(o.host)), conns=new Map(), pres=new Map(), seen=new Map(); let last=null, pcb=null;
+    const peer=await openPeer(hostPeerId(o.host)), conns=new Map(), pres=new Map(), seen=new Map(); let last=null, pcb=null, sentL=null;
     const emit=()=>pcb&&pcb([...pres].map(([k,v])=>({peer:k,presence:v,isMe:false})));
     const drop=id=>{ const c=conns.get(id); conns.delete(id); seen.delete(id); try{ c&&c.close(); }catch(_){} if(pres.delete(id)) emit(); };
     let wcb=null;
@@ -1077,27 +1084,31 @@ async function peerNet(o){
         if(m&&m.t==='p'&&m.p&&typeof m.p==='object'){ const old=pres.get(id); if(!old||JSON.stringify(old)!==JSON.stringify(m.p)){ pres.set(id,m.p); emit(); } } });
       c.on('close',()=>drop(id)); c.on('error',()=>drop(id)); });
     setInterval(()=>{ const now=Date.now();                     // 心跳：朋友关掉页面时浏览器不一定通知，10 秒没消息就当他掉线
-      conns.forEach((c,id)=>{ if(now-(seen.get(id)||0)>10000) drop(id); else try{ c.send({t:'h'}); }catch(_){} }); },3000);
+      conns.forEach((c,id)=>{ if(now-(seen.get(id)||0)>25000) drop(id); else try{ c.send({t:'h'}); }catch(_){} }); },3000);
     peer.on('disconnected',()=>setTimeout(()=>{ if(!peer.destroyed&&peer.disconnected) peer.reconnect(); },2000));
     peer.on('error',()=>{});
     return {kind:'peer',linkBase,
-      write:async d=>{ last=d; try{ localStorage.setItem('poker-live',JSON.stringify(d)); }catch(_){} conns.forEach(c=>{ try{ c.send({t:'s',d}); }catch(_){} }); },
+      write:async d=>{ last=d; try{ localStorage.setItem('poker-live',JSON.stringify(d)); }catch(_){}
+        const same=d.l===sentL, slim=same?{gid:d.gid,v:d.v,s:d.s,lk:1}:d; sentL=d.l;      // 复盘数据没变就不重复发
+        conns.forEach(c=>{ try{ c.send({t:'s',d:slim}); }catch(_){} }); },
       read:async()=>last, subscribe:()=>{}, presence:async()=>{}, onPeers:cb=>{pcb=cb;}, onWarn:cb=>{wcb=cb;}, close:()=>peer.destroy()};
   }
-  const peer=await openPeer(null); let conn=null, scb=null, pcb=null, ecb=null, stc=null, my={}, on=false, timer=0, heard=0;
+  const peer=await openPeer(null); let conn=null, scb=null, pcb=null, ecb=null, stc=null, my={}, on=false, timer=0, heard=0, keepL='';
   const status=x=>stc&&stc(x);
   const list=()=>on?[{peer:'host',presence:{hst:o.join},isMe:false}]:[];
-  const lost=()=>{ if(on){ on=false; pcb&&pcb(list()); } clearTimeout(timer); timer=setTimeout(connect,3000); };
+  const lost=()=>{ if(on){ on=false; pcb&&pcb(list()); status('reconnecting'); } clearTimeout(timer); timer=setTimeout(connect,3000); };
   function connect(){ if(peer.destroyed) return; if(peer.disconnected) peer.reconnect();
     try{ conn&&conn.close(); }catch(_){}
     const c=conn=peer.connect(hostPeerId(o.join),{reliable:true}); if(!on) status('connecting');
     watchIce(c,()=>{ if(c===conn){ status('ice-failed'); lost(); } });
     c.on('open',()=>{ if(c!==conn) return; on=true; heard=Date.now(); status('ok'); pcb&&pcb(list()); c.send({t:'p',p:my}); });
-    c.on('data',m=>{ if(c!==conn) return; heard=Date.now(); if(m&&m.t==='s') scb&&scb(m.d); });
+    c.on('data',m=>{ if(c!==conn) return; heard=Date.now();
+      if(m&&m.t==='s'&&m.d){ const d=m.d; if(d.lk) d.l=keepL; else keepL=d.l||''; scb&&scb(d); } });
     c.on('close',()=>{ if(c===conn) lost(); }); c.on('error',()=>{ if(c===conn) lost(); });
     setTimeout(()=>{ if(c===conn&&!c.open){ status('ice-failed'); lost(); } },25000); }
   peer.on('error',e=>{ if(e.type==='peer-unavailable'){ status('no-host'); ecb&&ecb(); lost(); } });
-  setInterval(()=>{ if(!on||!conn) return; if(Date.now()-heard>10000){ lost(); return; } try{ conn.send({t:'p',p:my}); }catch(_){} },3000);
+  setInterval(()=>{ if(!on||!conn) return; if(Date.now()-heard>25000){ lost(); return; } try{ conn.send({t:'p',p:my}); }catch(_){} },3000);
+  document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='visible'&&on&&conn&&Date.now()-heard>8000) lost(); });   // 切回页面时如果已经断了，马上重连
   peer.on('disconnected',()=>setTimeout(()=>{ if(!peer.destroyed&&peer.disconnected) peer.reconnect(); },2000));
   connect();
   return {kind:'peer',linkBase,
@@ -1176,7 +1187,8 @@ function publish(){ if(!ONLINE) return; pubDirty=true; if(!pubBusy) flush(); }
 async function flush(){
   pubBusy=true;
   while(pubDirty&&ONLINE){ pubDirty=false;
-    try{ await ONLINE.net.write({gid:ONLINE.cfg.gid,v:++ONLINE.ver,s:JSON.stringify(await buildPublic())}); ONLINE.err=''; }
+    try{ const pub=await buildPublic(), last=pub.last; delete pub.last;
+      await ONLINE.net.write({gid:ONLINE.cfg.gid,v:++ONLINE.ver,s:JSON.stringify(pub),l:last?JSON.stringify(last):''}); ONLINE.err=''; }
     catch(e){ ONLINE.err='同步失败：'+(e&&e.message||e); renderNetMeta(); await new Promise(r=>setTimeout(r,1500)); }
   }
   pubBusy=false;
@@ -1262,8 +1274,8 @@ function syncOptButtons(){ $('btnBust').textContent='对手输光后：'+(OPT.re
 function renderNetMeta(){
   const el=$('netMeta'); if(!el) return;
   if(ONLINE){ const r=P.filter(p=>p.remote), c=r.filter(p=>p.conn).length; el.innerHTML='联机 · 朋友在线 <b>'+c+' / '+r.length+'</b>'+(ONLINE.warn&&c<r.length?' · <span class="no">'+esc(ONLINE.warn)+'</span>':'')+(ONLINE.err?' · <span class="no">'+esc(ONLINE.err)+'</span>':''); }
-  else if(CLIENT&&!CLIENT.gid&&!CLIENT.err&&CLIENT.stage&&CLIENT.stage!=='ok'){
-    el.innerHTML='联机 · '+({connecting:'找到联机服务器，正在连接房主…',
+  else if(CLIENT&&!CLIENT.err&&CLIENT.stage&&CLIENT.stage!=='ok'&&(!CLIENT.gid||CLIENT.stage==='reconnecting'||CLIENT.hostOn===false)){
+    el.innerHTML='联机 · '+({connecting:'找到联机服务器，正在连接房主…',reconnecting:'<span class="no">和房主的连接断了，正在重连…</span>',
       'no-host':'<span class="no">找不到房主的牌桌：请确认房主的牌桌页面开着，并且这是房主最新发的链接。正在重试…</span>',
       'ice-failed':'<span class="no">找到了房主，但你们两边的网络之间连不通，正在重试…'+(LINK_TURN?'已经在用房主的中转服务器，可以换个网络（比如手机热点或 Wi-Fi）试试。':'请房主在“联机对战”里设置中转服务器后，重新发一条链接给你。')+'</span>'})[CLIENT.stage]; }
   else if(CLIENT){ el.innerHTML='联机 · '+(CLIENT.err?'<span class="no">'+esc(CLIENT.err)+'</span>':!CLIENT.gid?'连接中…':CLIENT.hostOn===false?'<span class="no">房主离线，等待房主回来</span>':'<span class="ok">已连接</span>'); }
@@ -1294,7 +1306,7 @@ async function clientInit(j){
   if(net.onStatus) net.onStatus(x=>{ CLIENT.stage=x; if(x==='ok'&&!CLIENT.gid) CLIENT.err=''; renderNetMeta(); });
   const wait=setTimeout(()=>{ if(!CLIENT.gid&&!CLIENT.stage){ CLIENT.err=net.kind==='peer'?'还没连上房主，正在重试。请确认房主的牌桌页面开着。':'还没有收到牌桌数据。房主可能还没创建牌桌，或者这个页面还没分享给你。'; renderNetMeta(); } },15000);
   net.subscribe(d=>{ clearTimeout(wait); if(!d||d.gid!==CLIENT.want){ CLIENT.err='这个邀请链接已经失效，请向房主要一条新的。'; renderNetMeta(); return; }
-    CLIENT.err=''; let st; try{ st=JSON.parse(d.s); }catch(_){ return; } applyPublic(st); },
+    CLIENT.err=''; let st; try{ st=JSON.parse(d.s); if(d.l) st.last=JSON.parse(d.l); }catch(_){ return; } applyPublic(st); },
     e=>{ if(net.kind==='peer') return; CLIENT.err='读取牌桌失败：'+(e&&e.message||e); renderNetMeta(); });
 }
 async function applyPublic(st){
