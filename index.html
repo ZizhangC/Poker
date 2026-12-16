@@ -989,7 +989,7 @@ function helpPanes(){
   const online='<h3>和朋友联机</h3><p>右上角“联机对战”可以开一张和朋友一起打的牌桌，最多 6 个座位，真人和机器人的数量由你定。</p><ol><li>选好真人人数（含你自己）、机器人人数、每个人的名字、每步限时，然后创建牌桌。</li>'+
     '<li>每个朋友的座位会生成一条专属邀请链接，点“复制”发给对应的朋友。链接里带着这个座位的密钥，所以不要发错人，也不要发到群里。</li>'+
     '<li><b>在你自己的网站上（比如 GitHub Pages）打开时：</b>朋友点链接就能直接加入，不需要任何账号，他们的浏览器会直接连到你的浏览器。<b>在 claude.ai 上打开时：</b>你要先用页面的“分享”按钮把它分享给朋友（按邮箱邀请），朋友需要登录 Claude 账号。</li><li>人到齐后点“开始游戏”。没到的人那一手暂离，连上以后从下一手开始参加。</li></ol>'+
-    '<h3>联机时要知道的</h3><ul><li><b>朋友一直“连不通”时：</b>说明两边网络之间打不通直连（手机流量和公司网络常见）。先让朋友换个网络（比如家里 Wi-Fi）试试；还不行就给自己配一个免费的中转服务器：在 metered.ca 的 Open Relay 或 expressturn.com 免费注册，复制它给的 TURN 地址、用户名和密码，填进“联机对战”创建页面的“中转服务器”里，再重新创建牌桌。只有房主需要填，打一局牌只用很少的流量，免费额度足够。</li><li><b>你的浏览器就是牌桌：</b>发牌、机器人、计时都在你这个页面里运行。牌局进行时请保持这个页面打开，最好留在前台；关掉或刷新的话牌局会暂停，重新打开后可以在“联机对战”里恢复，链接不变。</li>'+
+    '<h3>联机时要知道的</h3><ul><li><b>朋友一直“连不通”时：</b>说明两边网络之间打不通直连（手机流量和公司网络常见）。先让朋友换个网络（比如家里 Wi-Fi）试试；还不行就给自己配一个免费的中转服务器：在 metered.ca 的 Open Relay 或 expressturn.com 免费注册，复制它给的 TURN 地址、用户名和密码，填进“联机对战”创建页面的“中转服务器”里，再重新创建牌桌、重新发链接。只有房主需要填，中转服务器会跟着邀请链接自动给朋友；打一局牌只用很少的流量，免费额度足够。注意：邀请链接里带着中转服务器的密码，只发给你的朋友。</li><li><b>你的浏览器就是牌桌：</b>发牌、机器人、计时都在你这个页面里运行。牌局进行时请保持这个页面打开，最好留在前台；关掉或刷新的话牌局会暂停，重新打开后可以在“联机对战”里恢复，链接不变。</li>'+
     '<li><b>每步限时：</b>到时间没操作就自动过牌，需要跟注时自动弃牌。掉线的人轮到他时 20 秒后自动处理。</li><li><b>底牌保密：</b>每个人的底牌用自己链接里的密钥加密，别人看不到。但一手结束后为了复盘，所有人（包括中途弃牌的人）的底牌都会公开。</li>'+
     '<li>朋友那边只能打牌、看提示和复盘；下桌、重新开始、鱿鱼游戏等开关只有你能改。输光的真人会自动重新买入。</li></ul>';
   return [['牌型大小',ranks,1],['怎么玩',flow],['操作与下注',act],['位置与术语',terms],['对手图鉴',bots],['复盘与提示',rp],['联机',online]];
@@ -1041,7 +1041,10 @@ const PEER_LIB=['peerjs.min.js','https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.
 const hostPeerId=gid=>'txholdem-'+gid;
 function loadScript(src){ return new Promise((ok,no)=>{ const el=document.createElement('script'); el.src=src; el.onload=ok; el.onerror=no; document.head.appendChild(el); }); }
 async function loadPeerLib(){ if(globalThis.Peer) return true; for(const u of PEER_LIB){ try{ await loadScript(u); if(globalThis.Peer) return true; }catch(_){} } return false; }
-function loadTurn(){ try{ const t=JSON.parse(localStorage.getItem('poker-turn')||'null'); return t&&t.urls?t:null; }catch(_){ return null; } }
+let LINK_TURN=null;
+function loadTurn(){ if(LINK_TURN) return LINK_TURN; try{ const t=JSON.parse(localStorage.getItem('poker-turn')||'null'); return t&&t.urls?t:null; }catch(_){ return null; } }
+const b64u=str=>btoa(unescape(encodeURIComponent(str))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+const unb64u=str=>decodeURIComponent(escape(atob(str.replace(/-/g,'+').replace(/_/g,'/'))));
 function iceServers(){
   const L=[{urls:['stun:stun.cloudflare.com:3478','stun:stun.l.google.com:19302']},
     {urls:['stun:stun.miwifi.com:3478','stun:stun.chat.bilibili.com:3478']},              // 国内网络能连上的 STUN
@@ -1068,7 +1071,7 @@ async function peerNet(o){
     const emit=()=>pcb&&pcb([...pres].map(([k,v])=>({peer:k,presence:v,isMe:false})));
     const drop=id=>{ const c=conns.get(id); conns.delete(id); seen.delete(id); try{ c&&c.close(); }catch(_){} if(pres.delete(id)) emit(); };
     let wcb=null;
-    peer.on('connection',c=>{ const id=c.connectionId; watchIce(c,()=>wcb&&wcb());
+    peer.on('connection',c=>{ const id=c.connectionId; watchIce(c,()=>wcb&&wcb()); setTimeout(()=>{ if(!c.open) wcb&&wcb(); },25000);
       c.on('open',()=>{ conns.set(id,c); seen.set(id,Date.now()); if(last) try{ c.send({t:'s',d:last}); }catch(_){} });
       c.on('data',m=>{ seen.set(id,Date.now());
         if(m&&m.t==='p'&&m.p&&typeof m.p==='object'){ const old=pres.get(id); if(!old||JSON.stringify(old)!==JSON.stringify(m.p)){ pres.set(id,m.p); emit(); } } });
@@ -1092,7 +1095,7 @@ async function peerNet(o){
     c.on('open',()=>{ if(c!==conn) return; on=true; heard=Date.now(); status('ok'); pcb&&pcb(list()); c.send({t:'p',p:my}); });
     c.on('data',m=>{ if(c!==conn) return; heard=Date.now(); if(m&&m.t==='s') scb&&scb(m.d); });
     c.on('close',()=>{ if(c===conn) lost(); }); c.on('error',()=>{ if(c===conn) lost(); });
-    setTimeout(()=>{ if(c===conn&&!c.open) lost(); },10000); }
+    setTimeout(()=>{ if(c===conn&&!c.open){ status('ice-failed'); lost(); } },25000); }
   peer.on('error',e=>{ if(e.type==='peer-unavailable'){ status('no-host'); ecb&&ecb(); lost(); } });
   setInterval(()=>{ if(!on||!conn) return; if(Date.now()-heard>10000){ lost(); return; } try{ conn.send({t:'p',p:my}); }catch(_){} },3000);
   peer.on('disconnected',()=>setTimeout(()=>{ if(!peer.destroyed&&peer.disconnected) peer.reconnect(); },2000));
@@ -1120,7 +1123,8 @@ function makeCfg(nh,nb,names,turn,auto){
   }
   return {gid:rid(8),seats,turn,auto};
 }
-function inviteLink(st){ return (ONLINE&&ONLINE.net?ONLINE.net.linkBase:SHARE_URL)+'#j'+st.idx+'-'+ONLINE.cfg.gid+'-'+st.tok; }
+function inviteLink(st){ const t=ONLINE&&ONLINE.net&&ONLINE.net.kind==='peer'?loadTurn():null;      // 中转服务器跟着链接一起给朋友
+  return (ONLINE&&ONLINE.net?ONLINE.net.linkBase:SHARE_URL)+'#j'+st.idx+'-'+ONLINE.cfg.gid+'-'+st.tok+(t?'.'+b64u(JSON.stringify([t.urls,t.username||'',t.credential||''])):''); }
 function saveOnline(ended){ try{ if(ended) localStorage.removeItem('poker-online'); else localStorage.setItem('poker-online',JSON.stringify(ONLINE.cfg)); }catch(_){} }
 async function startOnline(cfg,restore){
   const net=await netInit({host:cfg.gid});
@@ -1136,7 +1140,7 @@ async function startOnline(cfg,restore){
   saveOnline(false);
   net.presence({hst:cfg.gid});
   net.onPeers(onPeersHost);
-  if(net.onWarn) net.onWarn(()=>{ if(!ONLINE) return; ONLINE.warn='有朋友找到了牌桌，但网络之间连不通。'+(loadTurn()?'':'建议在“联机对战”里设置一个免费中转服务器（见帮助）。'); renderNetMeta(); if($('onlineModal').classList.contains('on')) renderOnline(); });
+  if(net.onWarn) net.onWarn(()=>{ if(!ONLINE) return; ONLINE.warn='有朋友找到了牌桌，但网络之间连不通。'+(loadTurn()?'中转服务器已设置，请检查地址、用户名和密码是否正确。':'请设置一个免费中转服务器（见帮助 → 联机），然后重新创建牌桌、重新发链接。'); renderNetMeta(); if($('onlineModal').classList.contains('on')) renderOnline(); });
   render();
 }
 async function onPeersHost(peers){
@@ -1229,7 +1233,7 @@ function renderOnline(){
     '<label for="olT">每步限时</label><select id="olT">'+opt([[0,'不限'],[30,'30 秒'],[45,'45 秒'],[60,'60 秒'],[90,'90 秒']],45)+'</select>'+
     '<label for="olA">一手结束后</label><select id="olA">'+opt([[0,'等房主点下一手'],[8,'8 秒后自动开始'],[15,'15 秒后自动开始']],8)+'</select>'+
     (isCloud()?'':'<label for="olTu">中转服务器（可选）</label><div class="ol-names"><input id="olTu" style="width:230px" placeholder="turn:地址:端口（多个用空格分开）" aria-label="中转服务器地址"><input id="olTn" placeholder="用户名" aria-label="中转服务器用户名"><input id="olTp" placeholder="密码" aria-label="中转服务器密码"></div>')+'</div>'+
-    (isCloud()?'':'<p class="note">朋友一直显示“连不通”时才需要填。免费申请方法见“帮助 → 联机”。只有你这个房主需要填，朋友那边不用。</p>')+
+    (isCloud()?'':'<p class="note">朋友在别的城市或国家、用手机流量，或者一直显示“连不通”时请填写。免费申请方法见“帮助 → 联机”。只有你需要填，中转服务器会跟着邀请链接自动给朋友。可以填多个地址，用空格分开，建议把服务商给的地址全部填上（包括 443 端口和 turns: 开头的）。</p>')+
     '<div class="rp-ctl" style="margin-top:14px"><button class="tool primary" id="olCreate">创建牌桌并生成邀请链接</button>'+(saved?'<button class="tool" id="olResume">恢复上次的联机牌桌（链接不变）</button>':'')+'</div>'+
     (isCloud()?'<ol class="ol-steps"><li>创建后，为每个朋友的座位复制一条专属链接发给他。</li><li>在 claude.ai 上用这个页面的“分享”按钮，把页面分享给这些朋友（按邮箱邀请，他们需要 Claude 账号）。</li><li>朋友打开链接就会自动入座，人到齐后点“开始游戏”。</li></ol>'
       :'<ol class="ol-steps"><li>创建后，为每个朋友的座位复制一条专属链接发给他。</li><li>朋友点开链接就自动入座，不需要账号。</li><li>人到齐后点“开始游戏”。</li></ol>')+
@@ -1261,7 +1265,7 @@ function renderNetMeta(){
   else if(CLIENT&&!CLIENT.gid&&!CLIENT.err&&CLIENT.stage&&CLIENT.stage!=='ok'){
     el.innerHTML='联机 · '+({connecting:'找到联机服务器，正在连接房主…',
       'no-host':'<span class="no">找不到房主的牌桌：请确认房主的牌桌页面开着，并且这是房主最新发的链接。正在重试…</span>',
-      'ice-failed':'<span class="no">找到了房主，但你们两边的网络之间连不通。正在重试…可以换个网络（比如手机热点）试试，或者请房主在“联机对战”里设置中转服务器。</span>'})[CLIENT.stage]; }
+      'ice-failed':'<span class="no">找到了房主，但你们两边的网络之间连不通，正在重试…'+(LINK_TURN?'已经在用房主的中转服务器，可以换个网络（比如手机热点或 Wi-Fi）试试。':'请房主在“联机对战”里设置中转服务器后，重新发一条链接给你。')+'</span>'})[CLIENT.stage]; }
   else if(CLIENT){ el.innerHTML='联机 · '+(CLIENT.err?'<span class="no">'+esc(CLIENT.err)+'</span>':!CLIENT.gid?'连接中…':CLIENT.hostOn===false?'<span class="no">房主离线，等待房主回来</span>':'<span class="ok">已连接</span>'); }
   else el.textContent='';
 }
@@ -1272,7 +1276,9 @@ function tick(){
 }
 
 /* ---------- 玩家（通过邀请链接进入） ---------- */
-function parseJoin(){ const m=/^#?j([0-5])-([a-z0-9]{8})-([a-z0-9]{12})$/.exec(location.hash||''); return m?{seat:+m[1],gid:m[2],tok:m[3]}:null; }
+function parseJoin(){ const m=/^#?j([0-5])-([a-z0-9]{8})-([a-z0-9]{12})(?:\.([A-Za-z0-9_-]+))?$/.exec(location.hash||''); if(!m) return null;
+  if(m[4]) try{ const a=JSON.parse(unb64u(m[4])); if(Array.isArray(a)&&typeof a[0]==='string') LINK_TURN={urls:a[0],username:String(a[1]||''),credential:String(a[2]||'')}; }catch(_){}
+  return {seat:+m[1],gid:m[2],tok:m[3]}; }
 async function clientInit(j){
   CLIENT={seat:j.seat,gid:null,want:j.gid,tok:j.tok,seq:0,sentKey:'',hostOn:null,cards:{}};
   ['btnOnline','btnBust','btnSquid','btnLeave','btnRestart','btnSpeed'].forEach(id=>$(id).style.display='none');
